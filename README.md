@@ -1,3 +1,7 @@
+> **Unofficial AMD fix fork**, changed on 2026-12-18 from larp-more-better v0.7.0-experimental (`862f596`).
+> It stops the device removal at world entry on AMD (`0x887A0005` / `0x887A0006`). Only tested on one RX 9070 XT.
+> Not made or supported by the larp-more-better team. The official project is [larp-more-better](https://github.com/larp-more-better/larp-more-better).
+
 # larp-more-better v0.6.3
 
 General-purpose Windows x64 compatibility and translation runtime for Xbox Series (GDK) titles.
