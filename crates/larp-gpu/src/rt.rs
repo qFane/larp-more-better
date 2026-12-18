@@ -61,7 +61,7 @@
 //!
 //! Translated programs that query a structure view (`larp_shader::emit::sites`) are bound
 //! the host top level of the view's address ([`structure`]), or an empty top level of ours
-//! when none was built there.
+//! when none was built there (on AMD they are dropped until it is, [`drops_unbuilt`]).
 //!
 //! The title's compacted-size asks are answered from the host structure's own post-build
 //! information (emitted into a layer buffer at the build, copied into the title's destination
@@ -2119,8 +2119,9 @@ fn warn_dropped_before_ready() {
 
 /// The host GPU address of the top level a structure view names, for a translated query
 /// (`draw.rs`): the host structure mapped at `title`, else our empty one; kept alive with
-/// what it holds until `list` is reset. `None` before [`Ready`] is made: the dispatch is
-/// dropped. Counted for the program `hash` (as logs name it), whose structure view `view`
+/// what it holds until `list` is reset. `None` before [`Ready`] is made, and on AMD while the
+/// named top level is not built ([`drops_unbuilt`]): the dispatch is dropped. Counted for
+/// the program `hash` (as logs name it), whose structure view `view`
 /// (its slot: `sites::view_slot` for a program of the table, the `k` a replacement's
 /// declaration gives otherwise) this is.
 ///
@@ -2167,9 +2168,31 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         count(hash, P_BOUND_HOST);
         return Some((s.gpu, array));
     }
+    if names_unbuilt(title) && drops_unbuilt() {
+        count(hash, P_DROPPED);
+        return None;
+    }
     list.keep(&ready.empty);
     count(hash, P_BOUND_EMPTY);
     Some((ready.empty_gpu, pool))
+}
+
+/// Whether a view names a top level (this is asked once none was found built there), not none.
+fn names_unbuilt(title: Option<u64>) -> bool {
+    title.is_some_and(|at| at != 0)
+}
+
+/// Whether a program bound to a top level that is not built yet is dropped, not run over the
+/// empty one: on for AMD, where those dispatches remove the device at world entry.
+/// `LARP_RT_DROP_UNBUILT=0/1` sets it.
+fn drops_unbuilt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let amd = crate::host::host_if_initialized().is_some_and(|h| h.is_amd());
+        let on = switch_or(std::env::var("LARP_RT_DROP_UNBUILT").ok().as_deref(), amd);
+        tracing::info!(on, amd, "host ray tracing: programs wait for their top level (LARP_RT_DROP_UNBUILT)");
+        on
+    })
 }
 
 // ---- the prebuilt structures' buffers ----
@@ -3786,7 +3809,7 @@ pub(crate) fn own_compaction() -> bool {
         return own_compaction_without_dedicated_memory(&ON, raw.as_deref());
     }
     *ON.get_or_init(|| {
-        let on = own_compaction_for(raw.as_deref(), vendor_id != Some(AMD_VENDOR_ID));
+        let on = switch_or(raw.as_deref(), vendor_id != Some(AMD_VENDOR_ID));
         tracing::info!(
             on,
             amd = vendor_id == Some(AMD_VENDOR_ID),
@@ -3800,12 +3823,13 @@ pub(crate) fn own_compaction() -> bool {
 #[inline(never)]
 fn own_compaction_without_dedicated_memory(on: &OnceLock<bool>, raw: Option<&str>) -> bool {
     let Some(host) = crate::host::host_if_initialized() else {
-        return own_compaction_for(raw, false);
+        return switch_or(raw, false);
     };
-    *on.get_or_init(|| own_compaction_for(raw, !host.is_amd()))
+    *on.get_or_init(|| switch_or(raw, !host.is_amd()))
 }
 
-fn own_compaction_for(raw: Option<&str>, default: bool) -> bool {
+/// A switch's value read from the environment, `default` when unset or not a switch word.
+fn switch_or(raw: Option<&str>, default: bool) -> bool {
     match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("1" | "on" | "true" | "yes") => true,
         Some("0" | "off" | "false" | "no") => false,
@@ -3817,15 +3841,24 @@ fn own_compaction_for(raw: Option<&str>, default: bool) -> bool {
 #[test]
 fn static_compaction_respects_explicit_overrides() {
     for unset in [None, Some(" "), Some("typo")] {
-        assert!(own_compaction_for(unset, true));
-        assert!(!own_compaction_for(unset, false));
+        assert!(switch_or(unset, true));
+        assert!(!switch_or(unset, false));
     }
     for off in ["0", "off", " false ", "NO"] {
-        assert!(!own_compaction_for(Some(off), true));
+        assert!(!switch_or(Some(off), true));
     }
     for on in ["1", "on", " true ", "YES"] {
-        assert!(own_compaction_for(Some(on), false));
+        assert!(switch_or(Some(on), false));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_view_that_names_a_top_level_waits_for_it() {
+    assert!(names_unbuilt(Some(0x3_b214_0000)));
+    // A view that names none keeps the empty top level.
+    assert!(!names_unbuilt(Some(0)));
+    assert!(!names_unbuilt(None));
 }
 
 #[cfg(test)]
